@@ -1,0 +1,180 @@
+#include <Servo.h>
+#include <math.h>
+#include <Wire.h>
+const int NUM_LEGS = 4;
+const int NUM_JOINTS = 3;
+const int MPU_ADDR = 0x68;
+Servo servos[NUM_LEGS][NUM_JOINTS];
+const int pinMap[NUM_LEGS][NUM_JOINTS] = {
+{2, 3, 4},
+{5, 6, 7},
+{8, 9, 10},
+{11, 12, 13}
+};
+const String legNames[NUM_LEGS] = {"FL", "FR", "RL", "RR"};
+const float L1 = 50.0;
+const float L2 = 100.0;
+const float L3 = 90.0;
+const float CYCLE_TIME = 4.0;
+78
+const float T_SWING = 1.0;
+const float h = 45.0;
+const float d = 120.0;
+const float BASE_Y = 110.0;
+const float phaseOffsets[NUM_LEGS] = {0.75, 0.25, 0.50, 0.00};
+int calculatedAngles[NUM_LEGS][NUM_JOINTS];
+float accOffsetX = 0, accOffsetY = 0, accOffsetZ = 0;
+float velX = 0, velY = 0, velZ = 0;
+float posX = 0, posY = 0, posZ = 0;
+unsigned long lastMpuTime = 0;
+unsigned long lastServoUpdate = 0;
+unsigned long lastSerialPrint = 0;
+const unsigned long SERVO_INTERVAL = 20;
+const unsigned long SERIAL_INTERVAL = 500;
+void setup() {
+Serial.begin(115200);
+Wire.begin();
+Wire.beginTransmission(MPU_ADDR);
+Wire.write(0x6B);
+79
+Wire.write(0);
+Wire.endTransmission(true);
+calibrateMPU();
+for (int leg = 0; leg < NUM_LEGS; leg++) {
+for (int joint = 0; joint < NUM_JOINTS; joint++) {
+servos[leg][joint].attach(pinMap[leg][joint]);
+}
+if (leg == 1 || leg == 3) {
+servos[leg][0].write(90);
+servos[leg][1].write(180 - 90);
+servos[leg][2].write(180 - 0);
+} else {
+servos[leg][0].write(90);
+servos[leg][1].write(90);
+servos[leg][2].write(0);
+}
+}
+delay(2000);
+lastMpuTime = micros();
+}
+void loop() {
+80
+unsigned long currentMillis = millis();
+float currentTime = currentMillis / 1000.0;
+updateMPUDisplacement();
+if (currentMillis - lastServoUpdate >= SERVO_INTERVAL) {
+lastServoUpdate = currentMillis;
+for (int leg = 0; leg < NUM_LEGS; leg++) {
+float t = fmod(currentTime + phaseOffsets[leg] * CYCLE_TIME, CYCLE_TIME);
+float targetX = L1;
+float targetY = BASE_Y;
+float targetZ = 0.0;
+if (t >= 0.0 && t < T_SWING) {
+float t_norm = t / T_SWING;
+float smooth_z = t_norm - (1.0 / (2.0 * M_PI)) * sin(2.0 * M_PI * t_norm);
+targetZ = -d / 2.0 + d * smooth_z;
+targetY = BASE_Y + h * sin(M_PI * t_norm);
+}
+else {
+float t_stance = (t - T_SWING) / (CYCLE_TIME - T_SWING);
+targetZ = (d / 2.0) - (d * t_stance);
+targetY = BASE_Y;
+81
+}
+computeLegAngles(leg, targetX, targetY, targetZ);
+int finalShoulder = calculatedAngles[leg][0];
+int finalFemur = calculatedAngles[leg][1];
+int finalTibia = calculatedAngles[leg][2];
+if (leg == 1 || leg == 3) {
+finalFemur = 180 - finalFemur;
+finalTibia = 180 - finalTibia;
+}
+finalShoulder = constrain(finalShoulder, 0, 180);
+finalFemur = constrain(finalFemur, 0, 180);
+finalTibia = constrain(finalTibia, 0, 180);
+servos[leg][0].write(finalShoulder);
+servos[leg][1].write(finalFemur);
+servos[leg][2].write(finalTibia);
+}
+}
+if (currentMillis - lastSerialPrint >= SERIAL_INTERVAL) {
+lastSerialPrint = currentMillis;
+82
+Serial.print("\n--- Cycle Time: "); Serial.print(fmod(currentTime, CYCLE_TIME), 2); Serial.println("s ---");
+Serial.print("MPU Displacement (cm) -> ");
+Serial.print("X: "); Serial.print(posX * 100.0, 2); Serial.print(" | ");
+Serial.print("Y: "); Serial.print(posY * 100.0, 2); Serial.print(" | ");
+Serial.print("Z: "); Serial.println(posZ * 100.0, 2);
+for (int leg = 0; leg < NUM_LEGS; leg++) {
+int sh = servos[leg][0].read();
+int fe = servos[leg][1].read();
+int ti = servos[leg][2].read();
+Serial.print(legNames[leg]); Serial.print(" -> ");
+Serial.print("Shoulder(P"); Serial.print(pinMap[leg][0]); Serial.print("): "); Serial.print(sh); Serial.print("° | ");
+Serial.print("Femur(P"); Serial.print(pinMap[leg][1]); Serial.print("): "); Serial.print(fe); Serial.print("° | ");
+Serial.print("Tibia(P"); Serial.print(pinMap[leg][2]); Serial.print("): "); Serial.print(ti); Serial.println("°");
+}
+}
+}
+void calibrateMPU() {
+long sumX = 0, sumY = 0, sumZ = 0;
+int samples = 200;
+for (int i = 0; i < samples; i++) {
+83
+Wire.beginTransmission(MPU_ADDR);
+Wire.write(0x3B);
+Wire.endTransmission(false);
+Wire.requestFrom(MPU_ADDR, 6, true);
+int16_t rawX = Wire.read() << 8 | Wire.read();
+int16_t rawY = Wire.read() << 8 | Wire.read();
+int16_t rawZ = Wire.read() << 8 | Wire.read();
+sumX += rawX;
+sumY += rawY;
+sumZ += rawZ;
+delay(5);
+}
+accOffsetX = (float)sumX / samples;
+accOffsetY = (float)sumY / samples;
+accOffsetZ = (float)sumZ / samples;
+}
+void updateMPUDisplacement() {
+unsigned long currentMicros = micros();
+float dt = (currentMicros - lastMpuTime) / 1000000.0;
+lastMpuTime = currentMicros;
+Wire.beginTransmission(MPU_ADDR);
+Wire.write(0x3B);
+Wire.endTransmission(false);
+84
+Wire.requestFrom(MPU_ADDR, 6, true);
+int16_t rawX = Wire.read() << 8 | Wire.read();
+int16_t rawY = Wire.read() << 8 | Wire.read();
+int16_t rawZ = Wire.read() << 8 | Wire.read();
+float ax = ((rawX - accOffsetX) / 16384.0) * 9.81;
+float ay = ((rawY - accOffsetY) / 16384.0) * 9.81;
+float az = ((rawZ - accOffsetZ) / 16384.0) * 9.81;
+float threshold = 0.15;
+if (fabs(ax) < threshold) { ax = 0; velX *= 0.90; }
+if (fabs(ay) < threshold) { ay = 0; velY *= 0.90; }
+if (fabs(az) < threshold) { az = 0; velZ *= 0.90; }
+velX += ax * dt;
+velY += ay * dt;
+velZ += az * dt;
+posX += velX * dt;
+posY += velY * dt;
+posZ += velZ * dt;
+}
+void computeLegAngles(int leg, float x, float y, float z) {
+85
+float r2 = z;
+float D = sqrt(r2*r2 + y*y);
+if (D > (L2 + L3) || D < fabs(L2 - L3)) return;
+calculatedAngles[leg][0] = 90;
+float cos_theta3 = (L2*L2 + L3*L3 - D*D) / (2.0 * L2 * L3);
+float theta3 = acos(constrain(cos_theta3, -1.0, 1.0));
+calculatedAngles[leg][2] = (int)(theta3 * 180.0 / M_PI);
+float alpha = atan2(y, r2);
+float cos_beta = (L2*L2 + D*D - L3*L3) / (2.0 * L2 * D);
+float beta = acos(constrain(cos_beta, -1.0, 1.0));
+float theta2 = alpha - beta;
+calculatedAngles[leg][1] = 90 + (int)(theta2 * 180.0 / M_PI);
+}
